@@ -35,8 +35,8 @@
         "deadline": "2026-12-02",
         "started": "2026-09-23",
         "status": "Ongoing",
-        "rank": 2156,
-        "teamCount": 7106,
+        "rank": 2172,
+        "teamCount": 7174,
         "score": "0.18",
         "privateRank": null,
         "privateScore": null,
@@ -57,11 +57,11 @@
         "started": "2026-11-24",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 247,
+        "teamCount": 282,
         "score": null,
         "privateRank": null,
         "privateScore": null,
-        "submissions": 3,
+        "submissions": 9,
         "image": "assets/competitions/hfe-competition.png",
         "orgLogo": "",
         "writeups": []
@@ -78,7 +78,7 @@
         "started": "2012-09-28",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 10885,
+        "teamCount": 10962,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -99,7 +99,7 @@
         "started": "2018-07-18",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 3564,
+        "teamCount": 3551,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -122,8 +122,8 @@
         "rank": 2681,
         "teamCount": 10148,
         "score": "1396.6",
-        "privateRank": null,
-        "privateScore": null,
+        "privateRank": 2731,
+        "privateScore": "4065.6",
         "submissions": 2,
         "image": "assets/competitions/kaggriculture.png",
         "orgLogo": "assets/competitions/orgs/kaggle.png",
@@ -237,5 +237,5 @@
       }
     ]
   },
-  "lastUpdated": "2026-11-30"
+  "lastUpdated": "2026-12-01"
 }
