@@ -4,8 +4,8 @@
     "url": "https://leetcode.com/u/B143KC47/",
     "solved": 31,
     "byDifficulty": {
-      "easy": 29,
-      "medium": 2,
+      "easy": 28,
+      "medium": 3,
       "hard": 0
     },
     "submissions": 52,
@@ -237,5 +237,5 @@
       }
     ]
   },
-  "lastUpdated": "2026-12-02"
+  "lastUpdated": "2026-12-03"
 }
