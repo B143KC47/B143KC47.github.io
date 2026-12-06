@@ -36,12 +36,33 @@
         "started": "2026-11-24",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 383,
+        "teamCount": 405,
         "score": null,
         "privateRank": null,
         "privateScore": null,
         "submissions": 9,
         "image": "assets/competitions/hfe-competition.png",
+        "orgLogo": "",
+        "writeups": []
+      },
+      {
+        "slug": "google-verifiable-quantum-circuit-compilation",
+        "name": "Google Quantum AI - Verifiable Quantum Circuit Compilation",
+        "url": "https://www.kaggle.com/competitions/google-verifiable-quantum-circuit-compilation",
+        "category": "Featured",
+        "organization": "Google Quantum AI",
+        "reward": "150,000 Usd",
+        "kaggleId": 161954,
+        "deadline": "2027-01-20",
+        "started": "2026-10-22",
+        "status": "Ongoing",
+        "rank": null,
+        "teamCount": 4293,
+        "score": null,
+        "privateRank": null,
+        "privateScore": null,
+        "submissions": 1,
+        "image": "assets/competitions/google-verifiable-quantum-circuit-compilation.png",
         "orgLogo": "",
         "writeups": []
       },
@@ -57,7 +78,7 @@
         "started": "2012-09-28",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 11065,
+        "teamCount": 11028,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -78,7 +99,7 @@
         "started": "2018-07-18",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 3520,
+        "teamCount": 3508,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -237,5 +258,5 @@
       }
     ]
   },
-  "lastUpdated": "2026-12-05"
+  "lastUpdated": "2026-12-06"
 }
