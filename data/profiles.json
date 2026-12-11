@@ -36,7 +36,7 @@
         "started": "2026-11-24",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 527,
+        "teamCount": 550,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -56,8 +56,8 @@
         "deadline": "2027-01-20",
         "started": "2026-10-22",
         "status": "Ongoing",
-        "rank": 2189,
-        "teamCount": 4554,
+        "rank": 2255,
+        "teamCount": 4617,
         "score": "31.51789",
         "privateRank": null,
         "privateScore": null,
@@ -78,7 +78,7 @@
         "started": "2012-09-28",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 11208,
+        "teamCount": 11088,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -99,7 +99,7 @@
         "started": "2018-07-18",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 3534,
+        "teamCount": 3544,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -258,5 +258,5 @@
       }
     ]
   },
-  "lastUpdated": "2026-12-10"
+  "lastUpdated": "2026-12-11"
 }
