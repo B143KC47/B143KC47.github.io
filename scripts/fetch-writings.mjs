@@ -15,6 +15,8 @@
 // No dependencies, no secrets. Never fails the job.
 
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const INDEX_HTML = 'index.html';
 const WRITINGS_JSON = 'data/writings.json';
@@ -26,28 +28,94 @@ const CSDN_USER = 'B143KC47';
 const ZHIHU_USER = 'B143KC47';
 const MAX_ENTRIES = 60;
 
-const clean = (s) => String(s || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+const NAMED_ENTITIES = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+};
 
-// ── Blog: scrape the archives page (links look like ../2025/02/23/<category>/<slug>/) ──
-async function fetchBlog() {
-  const res = await fetch(`${BLOG_BASE}archives/`, { headers: { 'User-Agent': UA } });
-  if (!res.ok) throw new Error(`blog archives HTTP ${res.status}`);
-  const html = await res.text();
+export const decodeEntities = (s) => String(s || '').replace(
+  /&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi,
+  (m, hex, dec, name) => {
+    if (hex) return String.fromCodePoint(parseInt(hex, 16));
+    if (dec) return String.fromCodePoint(parseInt(dec, 10));
+    const mapped = NAMED_ENTITIES[name.toLowerCase()];
+    return mapped !== undefined ? mapped : m;
+  },
+);
+
+export const clean = (s) => decodeEntities(String(s || '').replace(/<[^>]*>/g, ''))
+  .replace(/\s+/g, ' ')
+  .trim();
+
+function normalizeBlogUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  let decoded = s;
+  try { decoded = decodeURI(s); } catch { /* keep raw */ }
+  return new URL(encodeURI(decoded), BLOG_BASE).href;
+}
+
+export function parseBlogSearchJson(items) {
+  if (!Array.isArray(items)) return [];
   const entries = [];
-  const re = /<a[^>]+href="\.\.\/(\d{4})\/(\d{2})\/(\d{2})\/([^"]+?)\/"[^>]*>([\s\S]*?)<\/a>/g;
-  let m;
-  while ((m = re.exec(html))) {
-    const [, y, mo, d, slugPath, text] = m;
-    const title = clean(text).replace(/^\d{2}-\d{2}\s*/, ''); // strip leading "MM-DD"
-    if (!title) continue;
+  for (const item of items) {
+    const title = clean(item && item.title);
+    if (!title || /^untitled$/i.test(title)) continue;
+    const url = normalizeBlogUrl(item && item.url);
+    if (!url) continue;
+    const date = String((item && item.date) || '').slice(0, 10);
+    let desc = clean(item && item.excerpt);
+    if (desc.toLowerCase().startsWith(title.toLowerCase())) {
+      desc = desc.slice(title.length).replace(/^[\s—–\-:：]+/, '').trim();
+    }
+    desc = desc.slice(0, 120);
     entries.push({
       title,
-      url: `${BLOG_BASE}${y}/${mo}/${d}/${slugPath}/`,
+      url,
+      platform: 'Blog',
+      date,
+      ...(desc ? { desc } : {}),
+      source: 'auto',
+    });
+  }
+  return entries;
+}
+
+export function parseBlogArchivesHtml(html) {
+  const entries = [];
+  // Supports both current root-relative links (/blog/YYYY/MM/DD/...) and legacy ../YYYY/MM/DD/...
+  const re = /<a[^>]+href="(?:https?:\/\/[^/]+)?(?:\.\.|\/blog)\/(\d{4})\/(\d{2})\/(\d{2})\/([^"]+?)\/"[^>]*>([\s\S]*?)<\/a>/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const [, y, mo, d, slugPath, inner] = m;
+    const rowTitle = inner.match(/<span[^>]*class="[^"]*row-title[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+    const title = rowTitle
+      ? clean(rowTitle[1])
+      : clean(inner).replace(/^\d{2}-\d{2}\s*/, '');
+    if (!title || /^untitled$/i.test(title)) continue;
+    entries.push({
+      title,
+      url: normalizeBlogUrl(`/blog/${y}/${mo}/${d}/${slugPath}/`),
       platform: 'Blog',
       date: `${y}-${mo}-${d}`,
       source: 'auto',
     });
   }
+  return entries;
+}
+
+// ── Blog: prefer structured search.json, fall back to scraping archives/ ──
+async function fetchBlog() {
+  try {
+    const res = await fetch(`${BLOG_BASE}search.json`, { headers: { 'User-Agent': UA } });
+    if (res.ok) {
+      const entries = parseBlogSearchJson(await res.json());
+      if (entries.length) return entries;
+    }
+  } catch { /* fall back to archives HTML */ }
+
+  const res = await fetch(`${BLOG_BASE}archives/`, { headers: { 'User-Agent': UA } });
+  if (!res.ok) throw new Error(`blog archives HTTP ${res.status}`);
+  const entries = parseBlogArchivesHtml(await res.text());
   if (!entries.length) throw new Error('blog archives parsed to 0 posts');
   return entries;
 }
@@ -98,6 +166,13 @@ function readExisting() {
   try { return JSON.parse(fs.readFileSync(WRITINGS_JSON, 'utf-8')); } catch { return { writings: [] }; }
 }
 
+const normalizeNewlines = (s) => String(s || '').replace(/\r\n/g, '\n').trim();
+
+function htmlBlockInSync(html, expectedJson) {
+  const match = html.match(WRITINGS_PATTERN);
+  return Boolean(match && normalizeNewlines(match[2]) === normalizeNewlines(expectedJson));
+}
+
 async function main() {
   const existing = readExisting();
   const manual = (existing.writings || []).filter((e) => e.source === 'manual');
@@ -105,14 +180,24 @@ async function main() {
   const results = await Promise.allSettled([fetchBlog(), fetchCSDN(), fetchZhihu()]);
   const names = ['Blog', 'CSDN', 'Zhihu'];
   const fetched = [];
+  const errors = [];
   results.forEach((r, i) => {
+    const name = names[i];
     if (r.status === 'fulfilled') {
-      console.log(`📥 ${names[i]}: ${r.value.length} article(s).`);
+      console.log(`📥 ${name}: ${r.value.length} article(s).`);
       fetched.push(...r.value);
     } else {
-      console.log(`⚠️  ${names[i]} fetch failed (${r.reason.message}) — existing entries kept.`);
+      const reason = r.reason && r.reason.message ? r.reason.message : String(r.reason);
+      // Zhihu's member API is permanently login-walled (401/403); treat as informational.
+      if (name === 'Zhihu' && /HTTP (401|403)\b/.test(reason)) {
+        console.log(`ℹ️  ${name} skipped (${reason}) — existing/manual entries kept.`);
+      } else {
+        const msg = `${name} fetch failed (${reason})`;
+        console.log(`⚠️  ${msg} — existing entries kept.`);
+        errors.push(msg);
+      }
       // Keep the previous auto entries for the failed platform only.
-      fetched.push(...(existing.writings || []).filter((e) => e.source !== 'manual' && e.platform === names[i]));
+      fetched.push(...(existing.writings || []).filter((e) => e.source !== 'manual' && e.platform === name));
     }
   });
 
@@ -134,20 +219,40 @@ async function main() {
     .slice(0, MAX_ENTRIES);
 
   if (!writings.length) {
-    console.log('⚠️  0 writings after merge — preserving existing data (no write).');
+    console.log('::error::0 writings after merge — preserving existing data (no write).');
+    process.exitCode = 1;
     return;
   }
 
-  const out = { writings, lastUpdated: new Date().toISOString() };
-  const json = JSON.stringify(out, null, 2);
   const html = fs.readFileSync(INDEX_HTML, 'utf-8');
   if (!WRITINGS_PATTERN.test(html)) throw new Error('#writings-data <script> block not found in index.html');
-  fs.writeFileSync(INDEX_HTML, html.replace(WRITINGS_PATTERN, `$1\n${json}\n$3`), 'utf-8');
-  fs.writeFileSync(WRITINGS_JSON, json + '\n', 'utf-8');
-  console.log(`✅ ${writings.length} writing(s) (${manual.length} manual) written to index.html + data/writings.json.`);
+
+  const unchanged = JSON.stringify(writings) === JSON.stringify(existing.writings || []);
+  const existingJson = JSON.stringify(existing, null, 2);
+  if (unchanged && htmlBlockInSync(html, existingJson)) {
+    console.log(`✔ Writings unchanged (${writings.length} entries) — no write.`);
+  } else {
+    const out = {
+      writings,
+      lastUpdated: unchanged && existing.lastUpdated ? existing.lastUpdated : new Date().toISOString(),
+    };
+    const json = JSON.stringify(out, null, 2);
+    fs.writeFileSync(INDEX_HTML, html.replace(WRITINGS_PATTERN, `$1\n${json}\n$3`), 'utf-8');
+    fs.writeFileSync(WRITINGS_JSON, json + '\n', 'utf-8');
+    console.log(`✅ ${writings.length} writing(s) (${manual.length} manual) written to index.html + data/writings.json.`);
+  }
+
+  if (errors.length) {
+    for (const msg of errors) console.log(`::error::${msg}`);
+    process.exitCode = 1;
+  }
 }
 
-// Never fail the job: any error keeps the existing curated data.
-main().catch((err) => {
-  console.log(`⚠️  Writings fetch failed (${err.message}). Preserving existing data (no write).`);
-});
+// Non-destructive: any error keeps existing curated data and surfaces failure to CI.
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.log(`::error::Writings fetch failed (${err.message}). Preserving existing data (no write).`);
+    process.exitCode = 1;
+  });
+}

@@ -29,12 +29,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PNG } from 'pngjs';
-import { createCanvas } from '@napi-rs/canvas';
+import { fileURLToPath } from 'node:url';
 
 const API = 'https://api2.openreview.net';
 const INDEX_HTML = 'index.html';
+const PUBLICATIONS_HTML = 'publications.html';
 const FIGURES_JSON = 'data/paper-figures.json';
 const FIGURES_DIR = 'assets/papers';
 const FIGURES_PATTERN = /(<script id="paper-figures-data" type="application\/json">)([\s\S]*?)(<\/script>)/;
@@ -53,21 +52,45 @@ async function login(id, password) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id, password }),
   });
-  if (!res.ok) throw new Error(`login failed: HTTP ${res.status}`);
-  const json = await res.json();
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = [json.name, json.message].filter(Boolean).join(': ');
+    throw new Error(`login failed: HTTP ${res.status}${detail ? ` (${detail})` : ''}`);
+  }
   if (!json.token) throw new Error('login returned no token');
   return json.token;
 }
 
-async function fetchPdf(id, token) {
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
-  for (const url of [`${API}/pdf?id=${id}`, `https://openreview.net/pdf?id=${id}`]) {
+export function resolvePdfCandidates(pub, existing) {
+  const urls = [];
+  const pubUrl = String(pub.openreviewUrl || '');
+  const orMatch = pubUrl.match(/openreview\.net\/(?:forum|pdf)\?id=([^&#]+)/i);
+  const orId = orMatch ? orMatch[1] : (!String(pub.id || '').startsWith('orcid-') && !String(pub.id || '').includes('.') ? pub.id : null);
+  if (orId) {
+    urls.push({ url: `${API}/pdf?id=${encodeURIComponent(orId)}`, auth: true });
+    urls.push({ url: `https://openreview.net/pdf?id=${encodeURIComponent(orId)}`, auth: true });
+  }
+  const arxivMatch = pubUrl.match(/arxiv\.org\/(?:abs|pdf)\/([^/?#]+?)(?:\.pdf)?(?:[?#]|$)/i);
+  if (arxivMatch) urls.push({ url: `https://arxiv.org/pdf/${arxivMatch[1]}.pdf`, auth: false });
+  const aclMatch = pubUrl.match(/aclanthology\.org\/([^/?#]+?)(?:\.pdf)?\/?(?:[?#]|$)/i);
+  if (aclMatch) urls.push({ url: `https://aclanthology.org/${aclMatch[1]}.pdf`, auth: false });
+  if (existing && /^https?:\/\//i.test(String(existing.pdfUrl || ''))) {
+    urls.push({ url: existing.pdfUrl, auth: /openreview\.net/i.test(existing.pdfUrl) });
+  }
+  return urls;
+}
+
+async function fetchPdf(pub, existing, token) {
+  const candidates = resolvePdfCandidates(pub, existing);
+  if (!candidates.length) throw new Error('no PDF URL could be resolved');
+  for (const { url, auth } of candidates) {
+    const headers = auth && token ? { Authorization: `Bearer ${token}` } : {};
     const res = await fetch(url, { headers, redirect: 'follow' });
     if (res.ok) {
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length > 10000 && buf.subarray(0, 5).toString() === '%PDF-') {
         fs.mkdirSync(LOCAL_PDF_DIR, { recursive: true });
-        fs.writeFileSync(path.join(LOCAL_PDF_DIR, `${id}.pdf`), buf); // cache: no creds needed next time
+        fs.writeFileSync(path.join(LOCAL_PDF_DIR, `${pub.id}.pdf`), buf); // cache: no creds needed next time
         return buf;
       }
     }
@@ -96,7 +119,7 @@ async function collectImages(pdf) {
 }
 
 // Normalize any pdf.js bitmap to an RGBA PNG buffer (downscaling if needed).
-function toPng(img) {
+function toPng(img, PNG) {
   const scale = Math.min(1, MAX_SIDE / Math.max(img.width, img.height));
   const w = Math.round(img.width * scale);
   const h = Math.round(img.height * scale);
@@ -183,7 +206,7 @@ async function findFigureRegion(page, figureNo) {
 }
 
 // Render `region` (PDF user-space rect) of `page` to a PNG buffer.
-async function renderRegionToPng(page, region) {
+async function renderRegionToPng(page, region, createCanvas) {
   const viewport = page.getViewport({ scale: RENDER_SCALE });
   const full = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
   const ctx = full.getContext('2d');
@@ -206,13 +229,13 @@ async function renderRegionToPng(page, region) {
 }
 
 // Try the vector fallback on the first MAX_PAGES pages: Figure 1, then Figure 2.
-async function renderFallback(pdf) {
+async function renderFallback(pdf, createCanvas) {
   for (const figNo of [1, 2]) {
     for (let p = 1; p <= Math.min(pdf.numPages, MAX_PAGES); p++) {
       const page = await pdf.getPage(p);
       const region = await findFigureRegion(page, figNo);
       if (!region) continue;
-      const { buf, w, h } = await renderRegionToPng(page, region);
+      const { buf, w, h } = await renderRegionToPng(page, region, createCanvas);
       console.log(`   (vector fallback: rendered Figure ${figNo} region from page ${p})`);
       return { buf, w, h };
     }
@@ -224,6 +247,41 @@ function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return fallback; }
 }
 
+function getHtmlTargets() {
+  return [INDEX_HTML, ...(fs.existsSync(PUBLICATIONS_HTML) ? [PUBLICATIONS_HTML] : [])];
+}
+
+const normalizeNewlines = (s) => String(s || '').replace(/\r\n/g, '\n').trim();
+
+function htmlBlocksInSync(expectedJson) {
+  const expected = normalizeNewlines(expectedJson);
+  for (const file of getHtmlTargets()) {
+    const html = fs.readFileSync(file, 'utf-8');
+    const match = html.match(FIGURES_PATTERN);
+    if (!match || normalizeNewlines(match[2]) !== expected) return false;
+  }
+  return true;
+}
+
+function writeFigures(figures) {
+  const json = JSON.stringify(figures, null, 2);
+  for (const file of getHtmlTargets()) {
+    const html = fs.readFileSync(file, 'utf-8');
+    if (!FIGURES_PATTERN.test(html)) throw new Error(`#paper-figures-data <script> block not found in ${file}`);
+    fs.writeFileSync(file, html.replace(FIGURES_PATTERN, `$1\n${json}\n$3`), 'utf-8');
+  }
+  fs.writeFileSync(FIGURES_JSON, json + '\n', 'utf-8');
+}
+
+export function findPendingPublications(pubs, figuresMap, fileExists = fs.existsSync) {
+  return pubs.filter((pub) => {
+    const existing = figuresMap[pub.id];
+    if (existing && existing.source === 'manual') return false;
+    if (existing && existing.src && fileExists(existing.src)) return false;
+    return true;
+  });
+}
+
 async function main() {
   const pubs = readJson(PUB_JSON, { publications: [] }).publications || [];
   if (!pubs.length) throw new Error('no publications to process');
@@ -232,38 +290,67 @@ async function main() {
   figures.figures = figures.figures || {};
   fs.mkdirSync(FIGURES_DIR, { recursive: true });
 
-  const user = (process.env.OPENREVIEW_USERNAME || '').trim();
-  const pass = (process.env.OPENREVIEW_PASSWORD || '').trim();
-  const token = user && pass ? await login(user, pass) : null;
-  console.log(token ? '🔐 Authenticated with OpenReview.' : 'ℹ️  No credentials; trying anonymous PDF access.');
+  const pending = findPendingPublications(pubs, figures.figures);
+  if (pending.length === 0) {
+    const existingJson = JSON.stringify(figures, null, 2);
+    if (!htmlBlocksInSync(existingJson)) {
+      writeFigures(figures);
+      console.log(`🔄 Synced existing figure metadata across ${getHtmlTargets().join(', ')}.`);
+    } else {
+      console.log(`✔ All ${pubs.length} publication(s) already have figures — nothing to do.`);
+    }
+    return;
+  }
+
+  // Only authenticate with OpenReview when a pending paper actually needs an OpenReview PDF.
+  const needsOpenReview = pending.some((pub) => {
+    const localPdf = path.join(LOCAL_PDF_DIR, `${pub.id}.pdf`);
+    if (fs.existsSync(localPdf)) return false;
+    return resolvePdfCandidates(pub, figures.figures[pub.id]).some((c) => c.auth);
+  });
+
+  const errors = [];
+  let token = null;
+  if (needsOpenReview) {
+    const user = (process.env.OPENREVIEW_USERNAME || '').trim();
+    const pass = (process.env.OPENREVIEW_PASSWORD || '').trim();
+    if (user && pass) {
+      try {
+        token = await login(user, pass);
+        console.log('🔐 Authenticated with OpenReview.');
+      } catch (err) {
+        const msg = `OpenReview ${err.message} — verify OPENREVIEW_USERNAME / OPENREVIEW_PASSWORD secrets.`;
+        console.log(`⚠️  ${msg}`);
+        errors.push(msg);
+      }
+    } else {
+      console.log('ℹ️  No credentials; trying anonymous PDF access.');
+    }
+  }
+
+  const [{ getDocument }, { PNG }, { createCanvas }] = await Promise.all([
+    import('pdfjs-dist/legacy/build/pdf.mjs'),
+    import('pngjs'),
+    import('@napi-rs/canvas'),
+  ]);
 
   let changed = 0;
-  for (const pub of pubs) {
+  for (const pub of pending) {
     const existing = figures.figures[pub.id];
-    if (existing && existing.source === 'manual') {
-      console.log(`📌 ${pub.id}: manual entry — preserved.`);
-      continue;
-    }
     try {
-      // Idempotent: a paper with an existing figure file is left alone; only new
-      // publications (or a deleted image) trigger extraction.
-      if (existing && existing.src && fs.existsSync(existing.src)) {
-        console.log(`✔ ${pub.id}: figure already present — skipped.`);
-        continue;
-      }
       const localPdf = path.join(LOCAL_PDF_DIR, `${pub.id}.pdf`);
       const pdfBuf = fs.existsSync(localPdf)
         ? (console.log(`📁 ${pub.id}: using local PDF ${localPdf}`), fs.readFileSync(localPdf))
-        : await fetchPdf(pub.id, token);
+        : await fetchPdf(pub, existing, token);
       const pdf = await getDocument({ data: new Uint8Array(pdfBuf), isEvalSupported: false, disableFontFace: true }).promise;
 
       let pngBuf, dims;
       const [best] = await collectImages(pdf);
       if (best) {
-        pngBuf = toPng(best);
+        pngBuf = toPng(best, PNG);
         dims = `${best.width}×${best.height}`;
       } else {
-        const rendered = await renderFallback(pdf);
+        const rendered = await renderFallback(pdf, createCanvas);
         if (!rendered) throw new Error('no usable raster image or figure region on the first pages');
         pngBuf = rendered.buf;
         dims = `${rendered.w}×${rendered.h} (rendered)`;
@@ -284,26 +371,31 @@ async function main() {
       changed++;
       console.log(`🖼️  ${pub.id}: extracted ${dims} figure -> ${file} (+ self-hosted PDF)`);
     } catch (err) {
-      console.log(`⚠️  ${pub.id}: figure fetch failed (${err.message}) — keeping existing.`);
+      const msg = `${pub.id}: figure fetch failed (${err.message})`;
+      console.log(`⚠️  ${msg} — keeping existing.`);
+      errors.push(msg);
     }
   }
 
-  if (changed === 0) {
+  if (changed > 0) {
+    figures.lastUpdated = new Date().toISOString();
+    writeFigures(figures);
+    console.log(`✅ Figures refreshed for ${changed}/${pending.length} pending publication(s); manual entries preserved.`);
+  } else {
     console.log('ℹ️  No new figures extracted — nothing to write.');
-    return;
   }
 
-  figures.lastUpdated = new Date().toISOString();
-  const json = JSON.stringify(figures, null, 2);
-
-  const html = fs.readFileSync(INDEX_HTML, 'utf-8');
-  if (!FIGURES_PATTERN.test(html)) throw new Error('#paper-figures-data <script> block not found in index.html');
-  fs.writeFileSync(INDEX_HTML, html.replace(FIGURES_PATTERN, `$1\n${json}\n$3`), 'utf-8');
-  fs.writeFileSync(FIGURES_JSON, json + '\n', 'utf-8');
-  console.log(`✅ Figures refreshed for ${changed}/${pubs.length} publication(s); manual entries preserved.`);
+  if (errors.length) {
+    for (const msg of errors) console.log(`::error::${msg}`);
+    process.exitCode = 1;
+  }
 }
 
-// Never fail the job: any error keeps the existing figures and data.
-main().catch((err) => {
-  console.log(`⚠️  Paper-figure fetch failed (${err.message}). Preserving existing data (no write).`);
-});
+// Non-destructive: any error keeps existing figures and data, and reports failure to CI.
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.log(`::error::Paper-figure fetch failed (${err.message}). Existing data preserved.`);
+    process.exitCode = 1;
+  });
+}

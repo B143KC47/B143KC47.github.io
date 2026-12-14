@@ -13,6 +13,8 @@
 // fetch-kaggle.mjs) and the curated .leetcode.handle / .leetcode.url fields are preserved.
 
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const HANDLE = 'B143KC47';
 const GRAPHQL = 'https://leetcode.com/graphql';
@@ -97,6 +99,16 @@ function buildLeetCard(user, existing) {
   };
 }
 
+const normalizeNewlines = (s) => String(s || '').replace(/\r\n/g, '\n').trim();
+
+function fileMatchesInline(inlineRaw, jsonFile) {
+  try {
+    return normalizeNewlines(fs.readFileSync(jsonFile, 'utf-8')) === normalizeNewlines(inlineRaw);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const html = fs.readFileSync(INDEX_HTML, 'utf-8');
   const match = html.match(PROFILES_PATTERN);
@@ -108,8 +120,18 @@ async function main() {
   const user = await fetchProfile();
   const leetcode = buildLeetCard(user, existingLeet);
 
+  const unchanged = JSON.stringify(leetcode) === JSON.stringify(existingLeet);
+  if (unchanged && fileMatchesInline(match[2], DATA_JSON)) {
+    console.log(`✔ LeetCode unchanged: ${leetcode.solved} solved (${leetcode.byDifficulty.easy}E/${leetcode.byDifficulty.medium}M/${leetcode.byDifficulty.hard}H) — no write.`);
+    return;
+  }
+
   // Rebuild in place so key order stays leetcode, kaggle, lastUpdated.
-  const updated = { ...data, leetcode, lastUpdated: new Date().toISOString().slice(0, 10) };
+  const updated = {
+    ...data,
+    leetcode,
+    lastUpdated: unchanged && data.lastUpdated ? data.lastUpdated : new Date().toISOString().slice(0, 10),
+  };
   const json = JSON.stringify(updated, null, 2);
 
   fs.writeFileSync(INDEX_HTML, html.replace(PROFILES_PATTERN, `$1\n${json}\n$3`), 'utf-8');
@@ -117,9 +139,11 @@ async function main() {
   console.log(`✅ LeetCode refreshed: ${leetcode.solved} solved (${leetcode.byDifficulty.easy}E/${leetcode.byDifficulty.medium}M/${leetcode.byDifficulty.hard}H), ${leetcode.submissions} submissions, active ${leetcode.activePeriod}. Kaggle card preserved.`);
 }
 
-// Never fail the job and never wipe data: any error keeps the existing curated card.
-// We deliberately do NOT call process.exit() — letting the event loop drain gives a clean
-// exit 0 on every platform (process.exit can race with fetch's socket teardown).
-main().catch((err) => {
-  console.log(`⚠️  LeetCode fetch failed (${err.message}). Preserving existing curated data (no write).`);
-});
+// Non-destructive: on any error, preserve existing curated card and surface failure to CI.
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.log(`::error::LeetCode fetch failed (${err.message}). Preserving existing curated data (no write).`);
+    process.exitCode = 1;
+  });
+}

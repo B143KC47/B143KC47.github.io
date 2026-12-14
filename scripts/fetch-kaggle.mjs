@@ -36,7 +36,8 @@
 // curated .kaggle.handle / .kaggle.url fields are preserved.
 
 import fs from 'node:fs';
-import { unzipSync } from 'fflate';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const HANDLE = 'b14ckc4tmr';
 const PROFILE_URL = `https://www.kaggle.com/${HANDLE}`;
@@ -71,10 +72,15 @@ function mapTier(raw) {
   return TIER_LADDER.find((t) => t.toLowerCase() === wanted) || null;
 }
 
-function normalizeMedal(raw) {
+export function normalizeMedal(raw) {
   const match = String(raw || '').trim().toUpperCase()
     .match(/^(?:MEDAL(?:_TYPE)?_)?(GOLD|SILVER|BRONZE)$/);
   return match ? match[1].toLowerCase() : null;
+}
+
+export function isExplicitNoMedal(raw) {
+  const value = String(raw || '').trim().toUpperCase();
+  return !value || /^(?:MEDAL(?:_TYPE)?_)?(?:UNSPECIFIED|NONE)$/.test(value);
 }
 
 // Build a { name: value } map from an array of Set-Cookie header strings.
@@ -184,7 +190,9 @@ async function fetchCompetitionMedals(profile, siteSession) {
     const slug = String(document.slug || '').trim();
     if (!slug) continue;
     const medal = normalizeMedal(document.medal);
-    if (document.medal && !medal) throw new Error(`unknown medal value "${document.medal}"`);
+    if (!medal && !isExplicitNoMedal(document.medal)) {
+      throw new Error(`unknown medal value "${document.medal}"`);
+    }
     medals.set(slug, medal); // null explicitly means Kaggle reports no medal
   }
 
@@ -201,7 +209,7 @@ async function fetchCompetitionMedals(profile, siteSession) {
   return medals;
 }
 
-function mergeCompetitionMedals(list, officialMedals) {
+export function mergeCompetitionMedals(list, officialMedals) {
   if (!(officialMedals instanceof Map)) return list;
   return list.map((entry) => {
     if (!officialMedals.has(entry.slug)) return entry; // not present means unknown; preserve curated data
@@ -251,14 +259,24 @@ function apiAuthHeader(token) {
   return `Basic ${Buffer.from(`${token.username}:${token.key}`).toString('base64')}`;
 }
 
-async function apiCall(requestName, body, token) {
-  const res = await fetch(`${API_V1}/${requestName}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: apiAuthHeader(token) },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`${requestName} HTTP ${res.status}`);
-  return res;
+async function apiCall(requestName, body, token, maxRetries = 3) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetch(`${API_V1}/${requestName}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: apiAuthHeader(token) },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) return res;
+    if ((res.status === 429 || res.status === 503) && attempt < maxRetries) {
+      const retryAfter = Number(res.headers.get('retry-after'));
+      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 15000)
+        : 2000 * (attempt + 1);
+      await sleep(waitMs);
+      continue;
+    }
+    throw new Error(`${requestName} HTTP ${res.status}`);
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -291,6 +309,7 @@ function parseCsv(text) {
 
 // Download the public leaderboard ZIP and locate our team's row.
 async function fetchLeaderboardStats(slug, token) {
+  const { unzipSync } = await import('fflate');
   const res = await apiCall('DownloadLeaderboard', { competitionName: slug }, token);
   const zip = new Uint8Array(await res.arrayBuffer());
   const files = unzipSync(zip);
@@ -311,14 +330,33 @@ async function fetchLeaderboardStats(slug, token) {
   };
 }
 
-async function fetchSubmissionCount(slug, token) {
+async function fetchSubmissionCount(slug, token, errors = null) {
   try {
     const res = await apiCall('ListSubmissions', { competitionName: slug, pageSize: 100 }, token);
     const json = await res.json();
     return Array.isArray(json.submissions) ? json.submissions.length : 0;
-  } catch {
+  } catch (err) {
+    if (errors && /HTTP (429|5\d\d)\b/.test(err.message)) {
+      errors.push(`${slug}: submissions unavailable (${err.message})`);
+    }
     return 0; // entered but never submitted (or hidden)
   }
+}
+
+const FINALIZE_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
+const NO_PRIVATE_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+
+// Ended competitions past the post-deadline finalization window whose final ranks are
+// already stored do not need their public ZIP and multi-page private leaderboard
+// re-downloaded every day (which exhausts Kaggle's API rate limit with HTTP 429).
+export function isFinalizedEndedCompetition(comp, prev, now = Date.now(), forceRefresh = false) {
+  if (forceRefresh || !prev || prev.status !== 'Ended' || !prev.submissions) return false;
+  const deadlineMs = new Date(String(comp.deadline || 0)).getTime();
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > now) return false;
+  const elapsed = now - deadlineMs;
+  if (prev.rank != null && prev.privateRank != null && elapsed > FINALIZE_GRACE_MS) return true;
+  if (prev.rank != null && elapsed > NO_PRIVATE_GRACE_MS) return true;
+  return false;
 }
 
 // Private leaderboard (ended comps only). GetLeaderboard returns the PRIVATE board by
@@ -334,7 +372,7 @@ async function fetchPrivateRank(slug, lb, token) {
       return res.json();
     };
     const privFirst = await get({});
-    await sleep(250);
+    await sleep(350);
     const pubFirst = await get({ overridePublic: true });
     const p0 = (privFirst.submissions || [])[0];
     const q0 = (pubFirst.submissions || [])[0];
@@ -350,7 +388,7 @@ async function fetchPrivateRank(slug, lb, token) {
       }
       if (!pageToken || !subs.length) break;
       pos += subs.length;
-      await sleep(250);
+      await sleep(350);
       const next = await get({ pageToken });
       subs = next.submissions || [];
       pageToken = next.nextPageToken || null;
@@ -358,7 +396,7 @@ async function fetchPrivateRank(slug, lb, token) {
     return null; // our team is beyond the scan cap
   } catch (err) {
     console.log(`   ⚠️  ${slug}: private leaderboard unavailable (${err.message})`);
-    return null;
+    return { error: err.message };
   }
 }
 
@@ -579,7 +617,7 @@ async function syncOrgLogos(list) {
 // (writeups and any hand-set overrides) from the existing competitionList.
 // Only competitions with at least one submission are kept — that mirrors what the
 // Kaggle profile's own "Competitions" tab shows (joined-but-never-submitted = hidden).
-async function buildCompetitionList(token, existingList) {
+async function buildCompetitionList(token, existingList, errors = []) {
   const res = await apiCall('ListCompetitions', { group: 'COMPETITION_LIST_TAB_ENTERED' }, token);
   const json = await res.json();
   const comps = Array.isArray(json.competitions) ? json.competitions : [];
@@ -587,19 +625,71 @@ async function buildCompetitionList(token, existingList) {
 
   const curated = new Map((Array.isArray(existingList) ? existingList : []).map((e) => [e.slug, e]));
   const now = Date.now();
+  const forceRefresh = process.env.FORCE_KAGGLE_REFRESH === '1';
+
+  // Query ongoing and recently-ended competitions first so active leaderboards never
+  // compete with older ended competitions for API quota.
+  const ordered = [...comps].sort((a, b) => {
+    const da = new Date(String(a.deadline || 0)).getTime();
+    const db = new Date(String(b.deadline || 0)).getTime();
+    const aEnded = Number.isFinite(da) && da > 0 && da <= now ? 1 : 0;
+    const bEnded = Number.isFinite(db) && db > 0 && db <= now ? 1 : 0;
+    if (aEnded !== bEnded) return aEnded - bEnded;
+    return aEnded === 0 ? da - db : db - da;
+  });
+
   const out = [];
-  for (const c of comps) {
+  for (const c of ordered) {
     const slug = String(c.ref || c.url || '').split('/').filter(Boolean).pop();
     if (!slug) continue;
     const prev = curated.get(slug) || {};
+    const ended = new Date(String(c.deadline || 0)).getTime() <= now;
+
+    if (isFinalizedEndedCompetition(c, prev, now, forceRefresh)) {
+      out.push({
+        slug,
+        name: c.title || prev.name || slug,
+        url: c.url || `https://www.kaggle.com/competitions/${slug}`,
+        category: c.category || prev.category || '',
+        organization: c.organizationName || prev.organization || '',
+        reward: c.reward || prev.reward || '',
+        kaggleId: c.id || prev.kaggleId || null,
+        deadline: String(c.deadline || prev.deadline || '').slice(0, 10),
+        started: String(c.enabledDate || prev.started || '').slice(0, 10),
+        status: 'Ended',
+        rank: prev.rank ?? null,
+        teamCount: prev.teamCount || c.teamCount || null,
+        score: prev.score || null,
+        privateRank: prev.privateRank ?? null,
+        privateScore: prev.privateScore ?? null,
+        submissions: prev.submissions,
+        ...(normalizeMedal(prev.medal) ? { medal: normalizeMedal(prev.medal) } : {}),
+        image: prev.image || '',
+        orgLogo: prev.orgLogo || '',
+        writeups: Array.isArray(prev.writeups) ? prev.writeups : [],
+      });
+      console.log(`   📦 ${slug}: finalized ended comp — reused cached rank ${prev.rank}/${c.teamCount || prev.teamCount}${prev.privateRank ? ` · private ${prev.privateRank}` : ''}`);
+      continue;
+    }
+
+    // Check submissions first so joined-but-never-submitted competitions don't waste a
+    // full leaderboard ZIP download (or trip 404s on hackathons without leaderboards).
+    const listedSubs = await fetchSubmissionCount(slug, token, errors);
+    if (!listedSubs && !prev.submissions) {
+      console.log(`   ⏭️  ${slug}: joined but 0 submissions — hidden`);
+      await sleep(200);
+      continue;
+    }
 
     let lb = null;
     try {
       lb = await fetchLeaderboardStats(slug, token);
     } catch (err) {
       console.log(`   ⚠️  ${slug}: leaderboard unavailable (${err.message})`);
+      if (/HTTP (429|5\d\d)\b/.test(err.message)) {
+        errors.push(`${slug}: leaderboard unavailable (${err.message})`);
+      }
     }
-    const listedSubs = await fetchSubmissionCount(slug, token);
     // The leaderboard row's SubmissionCount is authoritative (team total, no pagination cap).
     const submissions = (lb && lb.submissions) || listedSubs || prev.submissions || 0;
     await sleep(300); // be polite to the API
@@ -610,8 +700,11 @@ async function buildCompetitionList(token, existingList) {
     }
 
     // Ended comps: fetch the final private-leaderboard rank when Kaggle has one.
-    const ended = new Date(String(c.deadline || 0)).getTime() <= now;
-    const priv = ended ? await fetchPrivateRank(slug, lb, token) : null;
+    const privResult = ended ? await fetchPrivateRank(slug, lb, token) : null;
+    const priv = privResult && !privResult.error ? privResult : null;
+    if (privResult && privResult.error && /HTTP (429|5\d\d)\b/.test(privResult.error)) {
+      errors.push(`${slug}: private leaderboard unavailable (${privResult.error})`);
+    }
 
     out.push({
       slug,
@@ -650,6 +743,16 @@ async function buildCompetitionList(token, existingList) {
   return out;
 }
 
+const normalizeNewlines = (s) => String(s || '').replace(/\r\n/g, '\n').trim();
+
+function fileMatchesInline(inlineRaw, jsonFile) {
+  try {
+    return normalizeNewlines(fs.readFileSync(jsonFile, 'utf-8')) === normalizeNewlines(inlineRaw);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const html = fs.readFileSync(INDEX_HTML, 'utf-8');
   const match = html.match(PROFILES_PATTERN);
@@ -657,6 +760,7 @@ async function main() {
 
   const data = JSON.parse(match[2]); // { leetcode, kaggle, lastUpdated }
   const existingKaggle = data.kaggle || {};
+  const errors = [];
 
   const { profile, siteSession } = await fetchProfile();
   const kaggle = buildKaggleCard(profile, existingKaggle);
@@ -667,7 +771,9 @@ async function main() {
     const awarded = [...officialMedals.entries()].filter(([, medal]) => medal);
     console.log(`🏅 Official competition medals refreshed: ${awarded.length}.`);
   } catch (err) {
-    console.log(`⚠️  Competition medal fetch failed (${err.message}) — existing medal data preserved.`);
+    const msg = `Competition medal fetch failed (${err.message})`;
+    console.log(`⚠️  ${msg} — existing medal data preserved.`);
+    errors.push(msg);
   }
   if (officialMedals && Array.isArray(existingKaggle.competitionList)) {
     kaggle.competitionList = mergeCompetitionMedals(existingKaggle.competitionList, officialMedals);
@@ -678,7 +784,7 @@ async function main() {
   if (token) {
     try {
       const competitionList = mergeCompetitionMedals(
-        await buildCompetitionList(token, existingKaggle.competitionList),
+        await buildCompetitionList(token, existingKaggle.competitionList, errors),
         officialMedals,
       );
       if (competitionList.length) {
@@ -688,24 +794,42 @@ async function main() {
       }
       console.log(`🏆 Competition history refreshed: ${competitionList.length} entered.`);
     } catch (err) {
-      console.log(`⚠️  Competition history fetch failed (${err.message}) — curated list preserved.`);
+      const msg = `Competition history fetch failed (${err.message})`;
+      console.log(`⚠️  ${msg} — curated list preserved.`);
+      errors.push(msg);
     }
   } else {
     console.log('ℹ️  No Kaggle API credentials set; competitionList left as curated.');
   }
 
-  // Spread-first so leetcode stays first and only .kaggle / lastUpdated change.
-  const updated = { ...data, kaggle, lastUpdated: new Date().toISOString().slice(0, 10) };
-  const json = JSON.stringify(updated, null, 2);
+  const unchanged = JSON.stringify(kaggle) === JSON.stringify(existingKaggle);
+  if (unchanged && fileMatchesInline(match[2], DATA_JSON)) {
+    console.log(`✔ Kaggle unchanged (${kaggle.tier}, ${kaggle.badges} badges, ${kaggle.competitions} competitions) — no write.`);
+  } else {
+    // Spread-first so leetcode stays first and only .kaggle / lastUpdated change.
+    const updated = {
+      ...data,
+      kaggle,
+      lastUpdated: unchanged && data.lastUpdated ? data.lastUpdated : new Date().toISOString().slice(0, 10),
+    };
+    const json = JSON.stringify(updated, null, 2);
 
-  fs.writeFileSync(INDEX_HTML, html.replace(PROFILES_PATTERN, `$1\n${json}\n$3`), 'utf-8');
-  fs.writeFileSync(DATA_JSON, json + '\n', 'utf-8');
-  console.log(`✅ Kaggle refreshed: ${kaggle.tier}, ${kaggle.badges} badges, ${kaggle.competitions} competitions, member since ${kaggle.memberSince}. LeetCode card preserved.`);
+    fs.writeFileSync(INDEX_HTML, html.replace(PROFILES_PATTERN, `$1\n${json}\n$3`), 'utf-8');
+    fs.writeFileSync(DATA_JSON, json + '\n', 'utf-8');
+    console.log(`✅ Kaggle refreshed: ${kaggle.tier}, ${kaggle.badges} badges, ${kaggle.competitions} competitions, member since ${kaggle.memberSince}. LeetCode card preserved.`);
+  }
+
+  if (errors.length) {
+    for (const msg of errors) console.log(`::error::${msg}`);
+    process.exitCode = 1;
+  }
 }
 
-// Never fail the job and never wipe data: any error keeps the existing curated card.
-// We deliberately do NOT call process.exit() — letting the event loop drain gives a clean
-// exit 0 on every platform (process.exit can race with fetch's socket teardown).
-main().catch((err) => {
-  console.log(`⚠️  Kaggle fetch failed (${err.message}). Preserving existing curated data (no write).`);
-});
+// Non-destructive: on any fatal error, preserve existing curated data and surface failure to CI.
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.log(`::error::Kaggle fetch failed (${err.message}). Preserving existing curated data (no write).`);
+    process.exitCode = 1;
+  });
+}
