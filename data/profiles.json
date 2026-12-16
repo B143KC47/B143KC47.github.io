@@ -25,27 +25,6 @@
     "memberSince": 2024,
     "competitionList": [
       {
-        "slug": "hfe-competition",
-        "name": "Humanity's First Exam Tasks",
-        "url": "https://www.kaggle.com/competitions/hfe-competition",
-        "category": "Community",
-        "organization": "Google DeepMind",
-        "reward": "Swag",
-        "kaggleId": 181545,
-        "deadline": "2026-12-15",
-        "started": "2026-11-24",
-        "status": "Ongoing",
-        "rank": null,
-        "teamCount": 692,
-        "score": null,
-        "privateRank": null,
-        "privateScore": null,
-        "submissions": 16,
-        "image": "assets/competitions/hfe-competition.png",
-        "orgLogo": "",
-        "writeups": []
-      },
-      {
         "slug": "google-verifiable-quantum-circuit-compilation",
         "name": "Google Quantum AI - Verifiable Quantum Circuit Compilation",
         "url": "https://www.kaggle.com/competitions/google-verifiable-quantum-circuit-compilation",
@@ -56,8 +35,8 @@
         "deadline": "2027-01-20",
         "started": "2026-10-22",
         "status": "Ongoing",
-        "rank": 2565,
-        "teamCount": 4929,
+        "rank": 2615,
+        "teamCount": 4982,
         "score": "31.66132",
         "privateRank": null,
         "privateScore": null,
@@ -78,7 +57,7 @@
         "started": "2012-09-28",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 10644,
+        "teamCount": 10694,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -99,13 +78,34 @@
         "started": "2018-07-18",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 3491,
+        "teamCount": 3499,
         "score": null,
         "privateRank": null,
         "privateScore": null,
         "submissions": 4,
         "image": "assets/competitions/home-data-for-ml-course.png",
         "orgLogo": "assets/competitions/orgs/kaggle.png",
+        "writeups": []
+      },
+      {
+        "slug": "hfe-competition",
+        "name": "Humanity's First Exam Tasks",
+        "url": "https://www.kaggle.com/competitions/hfe-competition",
+        "category": "Community",
+        "organization": "Google DeepMind",
+        "reward": "Swag",
+        "kaggleId": 181545,
+        "deadline": "2026-12-15",
+        "started": "2026-11-24",
+        "status": "Ended",
+        "rank": null,
+        "teamCount": 705,
+        "score": null,
+        "privateRank": null,
+        "privateScore": null,
+        "submissions": 16,
+        "image": "assets/competitions/hfe-competition.png",
+        "orgLogo": "",
         "writeups": []
       },
       {
@@ -258,5 +258,5 @@
       }
     ]
   },
-  "lastUpdated": "2026-12-15"
+  "lastUpdated": "2026-12-16"
 }
