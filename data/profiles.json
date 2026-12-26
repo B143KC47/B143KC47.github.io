@@ -35,12 +35,12 @@
         "deadline": "2027-01-20",
         "started": "2026-10-22",
         "status": "Ongoing",
-        "rank": 708,
-        "teamCount": 5600,
-        "score": "33.94666",
+        "rank": 661,
+        "teamCount": 5690,
+        "score": "33.95264",
         "privateRank": null,
         "privateScore": null,
-        "submissions": 36,
+        "submissions": 37,
         "image": "assets/competitions/google-verifiable-quantum-circuit-compilation.png",
         "orgLogo": "",
         "writeups": []
@@ -57,7 +57,7 @@
         "started": "2012-09-28",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 10292,
+        "teamCount": 10309,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -78,7 +78,7 @@
         "started": "2018-07-18",
         "status": "Ongoing",
         "rank": null,
-        "teamCount": 3441,
+        "teamCount": 3420,
         "score": null,
         "privateRank": null,
         "privateScore": null,
@@ -258,5 +258,5 @@
       }
     ]
   },
-  "lastUpdated": "2026-12-25"
+  "lastUpdated": "2026-12-26"
 }
